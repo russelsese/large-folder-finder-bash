@@ -90,12 +90,14 @@ render_menu() {
     LINES+=("$line")
   done <<< "$output"
 
-  # Print numbered list
+  # Print numbered list and log it
+  log "Listing $(human_pwd):"
   for i in "${!LINES[@]}"; do
     size="$(printf '%s' "${LINES[$i]}" | awk -F'\t' '{print $1}')"
     path="$(printf '%s' "${LINES[$i]}" | awk -F'\t' '{print $2}')"
     name="$(basename "$path")"
     printf "%2d) %-8s  %s\n" "$((i+1))" "$size" "$name"
+    log "  $((i+1))) $size  $path"
   done
 
   echo
