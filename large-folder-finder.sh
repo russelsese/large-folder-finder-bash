@@ -1,5 +1,5 @@
 #!/bin/bash
-set -euo pipefail
+set -uo pipefail
 
 # Interactive Big Folder Explorer (macOS)
 # Usage:
@@ -18,7 +18,8 @@ LOGFILE="${LOGFILE:-large-folder-finder.log}"
 START_PATH="${START_PATH/#\~/$HOME}"
 
 # Track navigation
-declare -a STACK=()
+STACK=()
+LINES=()
 CURRENT="$START_PATH"
 
 # Basic checks
@@ -30,8 +31,7 @@ fi
 touch "$LOGFILE" 2>/dev/null || true
 
 log() {
-  # shellcheck disable=SC2145
-  echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" | tee -a "$LOGFILE" >/dev/null
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*" >> "$LOGFILE"
 }
 
 hr() { echo "------------------------------------------------------------"; }
@@ -45,37 +45,30 @@ human_pwd() {
 list_folders() {
   local path="$1"
   local depth="$2"
-  # du output includes the path itself; we want children only at depth 1
-  # We'll list immediate children by using du -d 1 and then removing the first line (the total for the folder itself)
-  # Then sort desc and take TOP_N
+  # du output includes the path itself; filter it out with tab-aware awk
   du -h -d "$depth" "$path" 2>/dev/null \
     | sort -hr \
-    | awk -v base="$path" '
-        BEGIN { }
-        { 
-          # skip the root line (exact match)
-          if ($2 == base) next
-          print
-        }' \
+    | awk -F'\t' -v base="$path" '$2 != base { print }' \
     | head -n "$TOP_N"
 }
 
-# For "big files in current directory tree", limit depth by using find in CURRENT only
+# For "big files in current directory tree"
 list_big_files() {
   local path="$1"
-  # Note: this scans recursively and can be slower on huge trees.
-  # Limit by excluding obvious system dirs when starting at /, user can choose start_path=~
   find "$path" -type f 2>/dev/null -print0 \
     | xargs -0 du -h 2>/dev/null \
     | sort -hr \
     | head -n "$FILES_N"
 }
 
-# Render menu and capture mapping of choice -> folder
+# Render menu and populate global LINES array
 render_menu() {
-  local output
+  local output i size path name
+
+  printf 'Scanning %s ...' "$(human_pwd)"
   output="$(list_folders "$CURRENT" 1)"
 
+  clear
   hr
   echo "📦 Big Folder Explorer (macOS)"
   echo "📍 Location: $(human_pwd)"
@@ -83,6 +76,7 @@ render_menu() {
   hr
 
   if [[ -z "$output" ]]; then
+    LINES=()
     echo "(No subfolders found or permission denied for subfolders here.)"
     echo
     echo "[B] Back   [R] Refresh   [F] Big Files   [Q] Quit"
@@ -90,15 +84,16 @@ render_menu() {
     return 0
   fi
 
-  # Build arrays of sizes/paths
-  mapfile -t LINES <<< "$output"
+  # Build global LINES array (bash 3.2-compatible replacement for mapfile)
+  LINES=()
+  while IFS= read -r line; do
+    LINES+=("$line")
+  done <<< "$output"
 
   # Print numbered list
   for i in "${!LINES[@]}"; do
-    # format: "<size>\t<path>"
-    size="$(echo "${LINES[$i]}" | awk '{print $1}')"
-    path="$(echo "${LINES[$i]}" | awk '{ $1=""; sub(/^ /,""); print }')"
-    # show only folder name (and keep full path in mapping)
+    size="$(printf '%s' "${LINES[$i]}" | awk -F'\t' '{print $1}')"
+    path="$(printf '%s' "${LINES[$i]}" | awk -F'\t' '{print $2}')"
     name="$(basename "$path")"
     printf "%2d) %-8s  %s\n" "$((i+1))" "$size" "$name"
   done
@@ -117,7 +112,7 @@ while true; do
 
   read -r -p "> " choice || true
   choice="${choice:-}"
-  choice_upper="$(echo "$choice" | tr '[:lower:]' '[:upper:]')"
+  choice_upper="$(printf '%s' "$choice" | tr '[:lower:]' '[:upper:]')"
 
   case "$choice_upper" in
     Q)
@@ -127,42 +122,43 @@ while true; do
       ;;
     R)
       log "Refresh at '$CURRENT'"
-      continue
       ;;
     B)
-      if ((${#STACK[@]} == 0)); then
+      if (( ${#STACK[@]} == 0 )); then
         echo "Already at start path."
-        continue
+        sleep 1
+      else
+        last=$(( ${#STACK[@]} - 1 ))
+        CURRENT="${STACK[$last]}"
+        unset "STACK[$last]"
+        log "Back to '$CURRENT'"
       fi
-      CURRENT="${STACK[-1]}"
-      unset 'STACK[-1]'
-      log "Back to '$CURRENT'"
-      continue
       ;;
     F)
       hr
       echo "📄 Biggest files under: $(human_pwd) (top $FILES_N)"
+      echo "Scanning... (this may take a while)"
       hr
       log "Big files requested at '$CURRENT'"
       list_big_files "$CURRENT" | tee -a "$LOGFILE" || true
       echo
+      read -r -p "Press Enter to continue..." _ || true
       ;;
     *)
       # Number selection?
       if [[ "$choice" =~ ^[0-9]+$ ]]; then
-        idx=$((choice-1))
-        # Recompute current list so it matches what user saw
-        output="$(list_folders "$CURRENT" 1)"
-        mapfile -t LINES <<< "$output"
+        idx=$((choice - 1))
 
-        if (( idx < 0 || idx >= ${#LINES[@]} )); then
+        if (( ${#LINES[@]} == 0 || idx < 0 || idx >= ${#LINES[@]} )); then
           echo "Invalid selection."
+          sleep 1
           continue
         fi
 
-        selected_path="$(echo "${LINES[$idx]}" | awk '{ $1=""; sub(/^ /,""); print }')"
+        selected_path="$(printf '%s' "${LINES[$idx]}" | awk -F'\t' '{print $2}')"
         if [[ ! -d "$selected_path" ]]; then
           echo "Selection is not a folder (or no access)."
+          sleep 1
           continue
         fi
 
@@ -171,6 +167,7 @@ while true; do
         log "Drill into '$CURRENT'"
       else
         echo "Invalid input. Enter a number, or B/R/F/Q."
+        sleep 1
       fi
       ;;
   esac
